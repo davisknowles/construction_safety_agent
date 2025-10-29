@@ -5,7 +5,7 @@ import asyncio
 from sentence_transformers import SentenceTransformer
 import numpy as np
 from langchain.text_splitter import RecursiveCharacterTextSplitter
-import openai
+from openai import AsyncOpenAI
 
 from app.core.config import settings
 from app.core.logging import logger
@@ -18,6 +18,7 @@ class VectorStoreService:
         self.collection = None
         self.embedding_model = None
         self.text_splitter = None
+        self.openai_client = None
         self.is_initialized = False
     
     async def initialize(self):
@@ -40,10 +41,10 @@ class VectorStoreService:
                 metadata={"description": "Safety documents and data"}
             )
             
-            # Initialize embedding model
+            # Initialize embedding model and OpenAI client
             if settings.OPENAI_API_KEY:
-                openai.api_key = settings.OPENAI_API_KEY
-                logger.info("Using OpenAI embeddings")
+                self.openai_client = AsyncOpenAI(api_key=settings.OPENAI_API_KEY)
+                logger.info("Using OpenAI embeddings and chat completion")
             else:
                 # Fallback to local sentence transformer
                 self.embedding_model = SentenceTransformer('all-MiniLM-L6-v2')
@@ -212,13 +213,13 @@ class VectorStoreService:
     async def _generate_embedding(self, text: str) -> List[float]:
         """Generate embedding for text"""
         try:
-            if settings.OPENAI_API_KEY:
+            if self.openai_client:
                 # Use OpenAI embeddings
-                response = await openai.Embedding.acreate(
+                response = await self.openai_client.embeddings.create(
                     model=settings.OPENAI_EMBEDDING_MODEL,
                     input=text
                 )
-                return response['data'][0]['embedding']
+                return response.data[0].embedding
             else:
                 # Use local model
                 embedding = self.embedding_model.encode(text)
@@ -240,17 +241,21 @@ Question: {query}
 
 Please provide a comprehensive answer based on the context provided."""
             
-            response = await openai.ChatCompletion.acreate(
-                model=settings.OPENAI_MODEL,
-                messages=[
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": user_prompt}
-                ],
-                max_tokens=settings.OPENAI_MAX_TOKENS,
-                temperature=settings.OPENAI_TEMPERATURE
-            )
-            
-            return response.choices[0].message.content
+            if self.openai_client:
+                response = await self.openai_client.chat.completions.create(
+                    model=settings.OPENAI_MODEL,
+                    messages=[
+                        {"role": "system", "content": system_prompt},
+                        {"role": "user", "content": user_prompt}
+                    ],
+                    max_tokens=settings.OPENAI_MAX_TOKENS,
+                    temperature=settings.OPENAI_TEMPERATURE
+                )
+                
+                return response.choices[0].message.content
+            else:
+                # Fallback when no OpenAI client
+                return f"Based on the available information:\n\n{context[:1000]}..."
             
         except Exception as e:
             logger.error(f"LLM response generation failed: {e}")

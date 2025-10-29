@@ -1,11 +1,13 @@
 import React from 'react'
 import { Routes, Route } from 'react-router-dom'
 import { Box } from '@mui/material'
-import Layout from './components/Layout'
-import Dashboard from './components/Dashboard'
-import QueryInterface from './components/QueryInterface'
-import Analytics from './components/Analytics'
-import DataSources from './components/DataSources'
+import {
+  Layout,
+  Dashboard,
+  QueryInterface,
+  Analytics,
+  DataSources,
+} from './components'
 
 function App() {
   return (

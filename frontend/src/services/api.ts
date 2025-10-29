@@ -70,38 +70,63 @@ export const queryApi = {
 // Analytics API
 export const analyticsApi = {
   executeQuery: async (query: string, parameters?: any, filters?: any, timeRange?: any) => {
-    const response = await apiClient.post('/analytics/query', {
-      query,
-      parameters,
-      filters,
-      time_range: timeRange,
-    })
-    return response.data
+    try {
+      const response = await apiClient.post('/analytics/query', {
+        query,
+        parameters: parameters || {},
+        filters: filters || {},
+        time_range: timeRange,
+      })
+      return response.data
+    } catch (error: any) {
+      console.error('Analytics query failed:', error)
+      throw new Error(error.response?.data?.detail || 'Failed to execute analytics query')
+    }
   },
 
   calculateMetrics: async (metricType: string, dimensions: string[], filters?: any, aggregation = 'sum') => {
-    const response = await apiClient.post('/analytics/metrics', {
-      metric_type: metricType,
-      dimensions,
-      filters,
-      aggregation,
-    })
-    return response.data
+    try {
+      const response = await apiClient.post('/analytics/metrics', {
+        metric_type: metricType,
+        dimensions,
+        filters: filters || {},
+        aggregation,
+      })
+      return response.data
+    } catch (error: any) {
+      console.error('Metrics calculation failed:', error)
+      throw new Error(error.response?.data?.detail || 'Failed to calculate metrics')
+    }
   },
 
   getDashboardSummary: async () => {
-    const response = await apiClient.get('/analytics/dashboard/summary')
-    return response.data
+    try {
+      const response = await apiClient.get('/analytics/dashboard/summary')
+      return response.data
+    } catch (error: any) {
+      console.error('Dashboard summary failed:', error)
+      throw new Error(error.response?.data?.detail || 'Failed to load dashboard summary')
+    }
   },
 
   getAvailableMetrics: async () => {
-    const response = await apiClient.get('/analytics/available-metrics')
-    return response.data
+    try {
+      const response = await apiClient.get('/analytics/available-metrics')
+      return response.data
+    } catch (error: any) {
+      console.error('Available metrics failed:', error)
+      throw new Error(error.response?.data?.detail || 'Failed to load available metrics')
+    }
   },
 
   getHealth: async () => {
-    const response = await apiClient.get('/analytics/health')
-    return response.data
+    try {
+      const response = await apiClient.get('/analytics/health')
+      return response.data
+    } catch (error: any) {
+      console.error('Analytics health check failed:', error)
+      throw new Error(error.response?.data?.detail || 'Analytics service unavailable')
+    }
   },
 }
 

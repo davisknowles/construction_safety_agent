@@ -1,23 +1,45 @@
+# Import database models
+from app.models.database import (
+    # SQLAlchemy models
+    Base,
+    User,
+    SafetyIncident, 
+    Employee,
+    TrainingCourse,
+    TrainingRecord,
+    SafetyAudit,
+    DocumentStore,
+    DocumentChunk,
+    QueryHistory,
+    SyncLog,
+    IncidentTrainingRelation,
+    SystemMetrics,
+    # Enums
+    SeverityEnum,
+    StatusEnum,
+    QueryTypeEnum
+)
+
 from pydantic import BaseModel, Field
 from typing import Dict, List, Optional, Any, Union
 from datetime import datetime
 from enum import Enum
 
 class QueryType(str, Enum):
-    """Query type enumeration"""
+    """Query type enumeration (Pydantic)"""
     CONVERSATIONAL = "conversational"
     ANALYTICAL = "analytical"
     HYBRID = "hybrid"
 
 class Severity(str, Enum):
-    """Incident severity levels"""
+    """Incident severity levels (Pydantic)"""
     LOW = "Low"
     MEDIUM = "Medium"
     HIGH = "High"
     CRITICAL = "Critical"
 
 class Status(str, Enum):
-    """Incident status"""
+    """Incident status (Pydantic)"""
     OPEN = "Open"
     IN_PROGRESS = "In Progress"
     RESOLVED = "Resolved"

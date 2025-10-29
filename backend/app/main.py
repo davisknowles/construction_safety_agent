@@ -24,6 +24,26 @@ async def lifespan(app: FastAPI):
     """Application lifespan manager"""
     logger.info("Starting Safety Agent RAG + Analytics System")
     
+    # Initialize database
+    try:
+        from app.core.database import DatabaseManager, check_connection
+        
+        logger.info("Checking database connection...")
+        if not check_connection():
+            logger.error("Database connection failed - check your configuration")
+            raise Exception("Database connection failed")
+        
+        # Initialize database tables if needed
+        try:
+            DatabaseManager.init_db()
+            logger.info("Database initialized successfully")
+        except Exception as e:
+            logger.warning(f"Database initialization skipped (may already exist): {e}")
+        
+    except Exception as e:
+        logger.error(f"Database setup failed: {e}")
+        raise
+    
     # Initialize services
     try:
         # Initialize vector store

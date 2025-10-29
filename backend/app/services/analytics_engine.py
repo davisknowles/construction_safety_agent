@@ -6,14 +6,18 @@ import asyncio
 from datetime import datetime, timedelta
 import json
 import re
+from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.core.logging import logger
+from app.services.database_service import IncidentService, TrainingService, AuditService
+from app.models.database import SafetyIncident, Employee, TrainingRecord, SafetyAudit
 
 class AnalyticsEngine:
     """Advanced analytics engine for structured data queries"""
     
-    def __init__(self):
+    def __init__(self, db_session: Session):
+        self.db = db_session
         self.data_cache = {}
         self.query_cache = {}
         self.supported_operations = {
@@ -131,11 +135,46 @@ class AnalyticsEngine:
         start_time = asyncio.get_event_loop().time()
         
         try:
-            # Load sample data (in production, this would connect to actual data sources)
-            data = await self._load_safety_data(context)
+            # Load data based on metrics requested
+            data_sources = []
+            combined_data = pd.DataFrame()
+            
+            if "incidents" in plan["metrics"]:
+                incident_data = await self._load_safety_data(context)
+                if not incident_data.empty:
+                    combined_data = incident_data
+                    data_sources.append("safety_incidents")
+            
+            # Load training data if needed
+            if "training_hours" in plan["metrics"] or "training" in str(plan).lower():
+                training_data = await self._load_training_data(context)
+                if not training_data.empty:
+                    data_sources.append("training_records")
+                    # Merge with incident data if available
+                    if not combined_data.empty:
+                        # For now, use incident data as primary and add training context
+                        pass
+                    else:
+                        combined_data = training_data
+            
+            # Load audit data if compliance metrics requested
+            if "compliance" in str(plan).lower() or "audit" in str(plan).lower():
+                audit_data = await self._load_audit_data(context)
+                if not audit_data.empty:
+                    data_sources.append("safety_audits")
+            
+            # If no data loaded, return empty results
+            if combined_data.empty:
+                logger.warning("No data available for analysis")
+                return {
+                    "data": {"message": "No data available for the specified criteria"},
+                    "execution_time": asyncio.get_event_loop().time() - start_time,
+                    "row_count": 0,
+                    "data_sources": []
+                }
             
             # Apply filters
-            filtered_data = self._apply_filters(data, plan.get("filters", []))
+            filtered_data = self._apply_filters(combined_data, plan.get("filters", []))
             
             # Apply time range filtering
             if plan.get("time_range"):
@@ -172,13 +211,16 @@ class AnalyticsEngine:
                 )
                 results["time_series"] = time_series
             
+            # Add database-specific metrics if available
+            results["database_metrics"] = await self._get_database_metrics(context)
+            
             execution_time = asyncio.get_event_loop().time() - start_time
             
             return {
                 "data": results,
                 "execution_time": execution_time,
                 "row_count": len(filtered_data),
-                "data_sources": ["smartsheet_incidents", "safety_reports"]
+                "data_sources": data_sources
             }
             
         except Exception as e:
@@ -186,33 +228,74 @@ class AnalyticsEngine:
             raise
     
     async def _load_safety_data(self, context: Dict = None) -> pd.DataFrame:
-        """Load safety data (mock implementation)"""
-        # In production, this would connect to Smartsheet API and other data sources
-        
-        # Generate sample safety data
-        np.random.seed(42)
-        n_records = 1000
-        
-        departments = ['Manufacturing', 'Maintenance', 'Quality', 'Safety', 'Operations']
-        incident_types = ['Near Miss', 'Minor Injury', 'Equipment Damage', 'Safety Violation', 'Major Incident']
-        statuses = ['Open', 'In Progress', 'Resolved', 'Closed']
-        
-        data = {
-            'incident_id': [f"INC-{i:04d}" for i in range(n_records)],
-            'department': np.random.choice(departments, n_records),
-            'incident_type': np.random.choice(incident_types, n_records),
-            'status': np.random.choice(statuses, n_records),
-            'severity': np.random.choice(['Low', 'Medium', 'High', 'Critical'], n_records),
-            'reported_date': pd.date_range('2023-01-01', periods=n_records, freq='H'),
-            'resolution_time_hours': np.random.exponential(24, n_records),
-            'training_hours': np.random.gamma(2, 2, n_records),
-            'cost_impact': np.random.lognormal(5, 1, n_records),
-            'employees_affected': np.random.poisson(2, n_records) + 1
-        }
-        
-        df = pd.DataFrame(data)
-        logger.info(f"Loaded {len(df)} safety records")
-        return df
+        """Load safety data from database"""
+        try:
+            # Extract filter parameters from context
+            department = context.get('department') if context else None
+            start_date = context.get('start_date') if context else None
+            end_date = context.get('end_date') if context else None
+            
+            # Get incidents from database
+            incidents = IncidentService.get_incidents(
+                db=self.db,
+                department=department,
+                start_date=start_date,
+                end_date=end_date,
+                limit=10000  # Large limit for analytics
+            )
+            
+            if not incidents:
+                logger.warning("No incidents found in database, returning empty DataFrame")
+                return pd.DataFrame()
+            
+            # Convert SQLAlchemy objects to DataFrame
+            data = []
+            for incident in incidents:
+                # Get related employee data if available
+                employee_name = None
+                if incident.reported_by_id:
+                    employee = self.db.query(Employee).filter(Employee.id == incident.reported_by_id).first()
+                    employee_name = f"{employee.first_name} {employee.last_name}" if employee else None
+                
+                incident_data = {
+                    'incident_id': incident.incident_id,
+                    'department': incident.department,
+                    'incident_type': incident.incident_type,
+                    'status': incident.status.value if incident.status else 'Unknown',
+                    'severity': incident.severity.value if incident.severity else 'Unknown',
+                    'reported_date': incident.reported_date,
+                    'resolution_time_hours': incident.resolution_time_hours or 0,
+                    'cost_impact': incident.cost_impact or 0,
+                    'employees_affected': incident.employees_affected or 1,
+                    'reported_by': employee_name,
+                    'description': incident.description or '',
+                    'location': incident.location or '',
+                    'created_at': incident.created_at,
+                    'updated_at': incident.updated_at
+                }
+                data.append(incident_data)
+            
+            df = pd.DataFrame(data)
+            
+            # Add derived columns for analytics
+            if not df.empty:
+                # Calculate training hours from related training records
+                df['training_hours'] = df.apply(
+                    lambda row: self._get_employee_training_hours(row['reported_by']), 
+                    axis=1
+                )
+                
+                # Ensure reported_date is datetime
+                if 'reported_date' in df.columns:
+                    df['reported_date'] = pd.to_datetime(df['reported_date'])
+            
+            logger.info(f"Loaded {len(df)} safety records from database")
+            return df
+            
+        except Exception as e:
+            logger.error(f"Failed to load safety data from database: {e}")
+            # Return empty DataFrame on error
+            return pd.DataFrame()
     
     def _apply_filters(self, data: pd.DataFrame, filters: List[Dict]) -> pd.DataFrame:
         """Apply filters to data"""
@@ -410,3 +493,124 @@ class AnalyticsEngine:
             hints["y_axis"] = query_plan["aggregations"][0]
         
         return hints
+    
+    def _get_employee_training_hours(self, employee_name: Optional[str]) -> float:
+        """Get total training hours for an employee by name"""
+        if not employee_name:
+            return 0.0
+        
+        try:
+            # Split name to find employee
+            name_parts = employee_name.split(' ')
+            if len(name_parts) >= 2:
+                first_name, last_name = name_parts[0], name_parts[-1]
+                employee = self.db.query(Employee).filter(
+                    Employee.first_name == first_name,
+                    Employee.last_name == last_name
+                ).first()
+                
+                if employee:
+                    training_status = TrainingService.get_employee_training_status(self.db, employee.employee_id)
+                    return training_status.get('total_training_hours', 0.0)
+        except Exception as e:
+            logger.warning(f"Could not fetch training hours for {employee_name}: {e}")
+        
+        return 0.0
+    
+    async def _load_training_data(self, context: Dict = None) -> pd.DataFrame:
+        """Load training data from database"""
+        try:
+            # Get all employees and their training status
+            employees = self.db.query(Employee).all()
+            
+            if not employees:
+                return pd.DataFrame()
+            
+            data = []
+            for employee in employees:
+                training_status = TrainingService.get_employee_training_status(self.db, employee.employee_id)
+                
+                employee_data = {
+                    'employee_id': employee.employee_id,
+                    'employee_name': f"{employee.first_name} {employee.last_name}",
+                    'department': employee.department,
+                    'completion_rate': training_status.get('completion_rate', 0),
+                    'total_training_hours': training_status.get('total_training_hours', 0),
+                    'completed_courses': training_status.get('completed_courses', 0),
+                    'required_courses': training_status.get('required_courses', 0),
+                    'expired_certifications': training_status.get('expired_certifications', 0),
+                    'expiring_soon': training_status.get('expiring_soon', 0),
+                    'created_at': employee.created_at,
+                    'updated_at': employee.updated_at
+                }
+                data.append(employee_data)
+            
+            df = pd.DataFrame(data)
+            logger.info(f"Loaded training data for {len(df)} employees")
+            return df
+            
+        except Exception as e:
+            logger.error(f"Failed to load training data: {e}")
+            return pd.DataFrame()
+    
+    async def _load_audit_data(self, context: Dict = None) -> pd.DataFrame:
+        """Load audit data from database"""
+        try:
+            audits = self.db.query(SafetyAudit).order_by(SafetyAudit.audit_date.desc()).limit(1000).all()
+            
+            if not audits:
+                return pd.DataFrame()
+            
+            data = []
+            for audit in audits:
+                audit_data = {
+                    'audit_id': audit.audit_id,
+                    'department': audit.department,
+                    'audit_date': audit.audit_date,
+                    'compliance_score': audit.compliance_score,
+                    'findings_count': audit.findings_count or 0,
+                    'violations_count': audit.violations_count or 0,
+                    'auditor_name': audit.auditor_name or '',
+                    'created_at': audit.created_at,
+                    'updated_at': audit.updated_at
+                }
+                data.append(audit_data)
+            
+            df = pd.DataFrame(data)
+            if not df.empty and 'audit_date' in df.columns:
+                df['audit_date'] = pd.to_datetime(df['audit_date'])
+            
+            logger.info(f"Loaded {len(df)} audit records")
+            return df
+            
+        except Exception as e:
+            logger.error(f"Failed to load audit data: {e}")
+            return pd.DataFrame()
+    
+    async def _get_database_metrics(self, context: Dict = None) -> Dict[str, Any]:
+        """Get additional metrics directly from database services"""
+        try:
+            department = context.get('department') if context else None
+            
+            # Get incident metrics
+            incident_metrics = IncidentService.get_incident_metrics(self.db, department)
+            
+            # Get training metrics
+            training_metrics = TrainingService.get_training_metrics(self.db, department)
+            
+            # Get audit metrics
+            audit_metrics = AuditService.get_audit_metrics(self.db, department)
+            
+            return {
+                "incidents": incident_metrics,
+                "training": training_metrics,
+                "audits": audit_metrics,
+                "data_freshness": {
+                    "last_updated": datetime.utcnow().isoformat(),
+                    "source": "database"
+                }
+            }
+            
+        except Exception as e:
+            logger.error(f"Failed to get database metrics: {e}")
+            return {}
